@@ -11,6 +11,7 @@ import de.openhabvoice.ChatStrings
 import de.openhabvoice.ChatViewModel
 import de.openhabvoice.data.AppSettings
 import de.openhabvoice.data.OpenHabApi
+import de.openhabvoice.data.OpenHabReply
 import de.openhabvoice.data.SettingsStore
 import de.openhabvoice.ui.theme.OpenHabVoiceTheme
 import de.openhabvoice.voice.SpeechEngine
@@ -46,7 +47,8 @@ class ChatScreenCopyTest {
     }
 
     private class FakeOpenHabApi : OpenHabApi {
-        override suspend fun send(text: String): Result<String> = Result.success("ok")
+        override suspend fun send(text: String): Result<OpenHabReply> =
+            Result.success(OpenHabReply("ok"))
         override suspend fun deleteConversation(): Result<Unit> = Result.success(Unit)
     }
 
@@ -82,6 +84,7 @@ class ChatScreenCopyTest {
                 override val newConversation = "New conversation"
                 override val unknownError = "Unknown error"
                 override val commandSent = "Command sent"
+                override fun commandSentWithCommands(commands: String) = "Command sent: $commands"
             }
         )
     }

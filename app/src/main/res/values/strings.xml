@@ -5,6 +5,7 @@
     <!-- Chat -->
     <string name="chat_greeting">Hi! Tap the microphone and ask openHAB something – the answer appears here and is read aloud. 🎙️</string>
     <string name="chat_new_conversation">New conversation. What can openHAB do for you?</string>
+    <string name="chat_command_sent_with_commands">✅ Command sent to openHAB:\n%1$s</string>
     <string name="unknown_error">Unknown error</string>
     <string name="server_not_configured">Server not configured</string>
     <string name="typing_indicator">openHAB is thinking …</string>

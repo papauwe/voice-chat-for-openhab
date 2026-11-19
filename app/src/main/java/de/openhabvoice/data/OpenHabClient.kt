@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  * Abstraction of the openHAB REST connection (testable without a real server).
  */
 interface OpenHabApi {
-    suspend fun send(text: String): Result<String>
+    suspend fun send(text: String): Result<OpenHabReply>
     suspend fun deleteConversation(): Result<Unit>
 }
 
@@ -53,7 +53,7 @@ class OpenHabClient(
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val textType = "text/plain; charset=utf-8".toMediaType()
 
-    override suspend fun send(text: String): Result<String> = withContext(Dispatchers.IO) {
+    override suspend fun send(text: String): Result<OpenHabReply> = withContext(Dispatchers.IO) {
         runCatching {
             val s = settingsProvider()
             require(s.hasServer) { texts.noServerConfigured }
@@ -91,12 +91,12 @@ class OpenHabClient(
                 if (!response.isSuccessful) {
                     throw IOException("${response.code} - ${describeError(response.code, body, s.chatMode)}")
                 }
-                if (s.chatMode == ChatMode.OPENHAB5_CHAT && body.isBlank()) {
-                    // Empty body = e.g. a pure command without a verbal answer.
-                    // Only read messages AFTER lastKnownId from the history -> no duplicated old answers.
-                    fetchNewAnswer(base, s, conversationId, lastKnownId)
-                } else {
-                    extractAnswer(s.chatMode, body)
+                when {
+                    s.chatMode == ChatMode.OPENHAB5_CHAT && body.isBlank() ->
+                        // Empty body = e.g. a pure command without a verbal answer.
+                        // Only read messages AFTER lastKnownId from the history -> no duplicated old answers.
+                        fetchNewAnswer(base, s, conversationId, lastKnownId)
+                    else -> OpenHabReply(extractAnswer(s.chatMode, body))
                 }
             }
         }
@@ -132,19 +132,23 @@ class OpenHabClient(
      * Fetches the new answer from the conversation history - but only messages
      * created AFTER our POST (id > lastKnownId).
      * Prefers the last OPENHAB message, otherwise the last TOOL_RETURN message,
-     * otherwise the "command sent" hint.
+     * otherwise a blank answer (or the "command sent" hint when no tool ran).
+     * TOOL_CALL messages of this turn are collected as [ToolCall]s; the openHAB
+     * 5 conversation stores each tool call as its own message, so a single
+     * prompt can produce several of them.
      */
     private fun fetchNewAnswer(
         base: String,
         s: AppSettings,
         conversationId: String,
         lastKnownId: Int
-    ): String {
+    ): OpenHabReply {
         val messages = fetchConversation(base, s, conversationId)?.optJSONArray("messages")
-            ?: return texts.commandSent
+            ?: return OpenHabReply(texts.commandSent)
 
         var lastOpenhab: String? = null
         var lastToolReturn = ""
+        val toolCalls = mutableListOf<ToolCall>()
         for (i in 0 until messages.length()) {
             val m = messages.optJSONObject(i) ?: continue
             val id = m.optInt("id", -1)
@@ -157,12 +161,57 @@ class OpenHabClient(
                 // be able to detect that (empty-answer counter / auto reset).
                 role == "OPENHAB" -> lastOpenhab = content
                 role == "TOOL_RETURN" && content.isNotBlank() -> lastToolReturn = content
+                role == "TOOL_CALL" -> ToolCall.fromContent(content)?.let { toolCalls += it }
             }
         }
-        return when {
+        val answer = when {
             lastOpenhab != null -> lastOpenhab
             lastToolReturn.isNotBlank() -> lastToolReturn
-            else -> texts.commandSent
+            // Preserve the old behavior for turns without any tool call.
+            toolCalls.isEmpty() -> texts.commandSent
+            else -> ""
+        }
+        // Resolve the item labels only when the answer is blank - that is the
+        // case where the caller displays the executed commands.
+        val resolved = if (answer.isBlank() && toolCalls.isNotEmpty()) {
+            resolveItemLabels(base, s, toolCalls)
+        } else {
+            toolCalls
+        }
+        return OpenHabReply(answer, resolved)
+    }
+
+    /**
+     * Resolves the item labels of the tool calls via GET /rest/items/{name}.
+     * One request per unique item name; failures keep the technical name.
+     */
+    private fun resolveItemLabels(base: String, s: AppSettings, toolCalls: List<ToolCall>): List<ToolCall> {
+        val labels = HashMap<String, String?>()
+        toolCalls.forEach { call ->
+            val name = call.itemName ?: return@forEach
+            if (!labels.containsKey(name)) labels[name] = fetchItemLabel(base, s, name)
+        }
+        return toolCalls.map { call ->
+            val label = call.itemName?.let { labels[it] }
+            if (label != null) call.copy(itemLabel = label) else call
+        }
+    }
+
+    /** Label of an item via GET /rest/items/{name} (null on error or empty label). */
+    private fun fetchItemLabel(base: String, s: AppSettings, itemName: String): String? {
+        val request = Request.Builder()
+            .url("$base/rest/items/${URLEncoder.encode(itemName, "UTF-8")}")
+            .get()
+            .build()
+            .addAuth(s)
+        return client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body?.string().orEmpty()
+            try {
+                JSONObject(body).optString("label").takeIf { it.isNotBlank() && it != "null" }
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 

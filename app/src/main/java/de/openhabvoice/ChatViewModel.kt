@@ -110,12 +110,13 @@ class ChatViewModel(
         _isSending.value = true
 
         viewModelScope.launch {
-            val answer = clientImpl.send(clean)
+            val result = clientImpl.send(clean)
             _isSending.value = false
-            answer.fold(
+            result.fold(
                 onSuccess = { reply ->
+                    val answer = reply.answer
                     consecutiveEmptyReplies =
-                        if (reply.isBlank()) consecutiveEmptyReplies + 1 else 0
+                        if (answer.isBlank()) consecutiveEmptyReplies + 1 else 0
                     // Three empty replies in a row: the server-side conversation
                     // history is probably stuck with hanging tool calls ->
                     // reset the conversation so the chat works again.
@@ -123,12 +124,22 @@ class ChatViewModel(
                         consecutiveEmptyReplies = 0
                         clearChat() // shows the "new conversation" message itself
                     }
-                    // Show a fallback text for empty turns (e.g. a command that
-                    // produced no verbal answer) instead of a blank bubble.
-                    appendMessage(ChatMessage.Role.ASSISTANT, reply.ifBlank { strings.commandSent })
+                    // Show a fallback for empty turns (e.g. commands without a
+                    // verbal answer): the executed commands in readable form
+                    // (item label → value) instead of a generic hint.
+                    appendMessage(
+                        ChatMessage.Role.ASSISTANT,
+                        answer.ifBlank {
+                            if (reply.toolCalls.isEmpty()) strings.commandSent
+                            else strings.commandSentWithCommands(
+                                // Markdown list: the chat renders GFM bullets properly
+                                reply.toolCalls.joinToString("\n") { "- ${it.describe()}" }
+                            )
+                        }
+                    )
                     val s = settings.value
-                    if (s.ttsEnabled && reply.isNotBlank()) {
-                        ttsImpl.speak(stripMarkdown(reply), s.sttLanguage)
+                    if (s.ttsEnabled && answer.isNotBlank()) {
+                        ttsImpl.speak(stripMarkdown(answer), s.sttLanguage)
                     }
                 },
                 onFailure = { e ->

@@ -6,6 +6,7 @@ Emulates the endpoints used by OpenHabClient.kt:
   - POST /rest/voice/interpreters?conversation=<id>   (openHAB 5 chat, plain-text answer)
   - GET  /rest/voice/conversations/<id>               (history as JSON with messages[])
   - DELETE /rest/voice/conversations/<id>             (delete history)
+  - GET  /rest/items/<name>                           (item labels for the command display)
   - POST /rest/habot/chat                             (plain text in -> {"answer": ...})
   - POST /rest/voice/interpret?text=...               (voice interpreter, no answer)
   - POST /rest/chat (custom mode)                     ({"message":...} -> {"answer":...})
@@ -34,6 +35,30 @@ RULES = [
 ]
 
 
+# Items for GET /rest/items/<name> (OpenHabClient resolves the item labels from here).
+ITEMS = {
+    "DummyTV_Power": {"type": "Switch", "label": "Fernseher (Dummy)", "state": "OFF", "category": "screen"},
+    "DummyReceiver_Power": {"type": "Switch", "label": "Verstärker (Dummy)", "state": "OFF", "category": "receiver"},
+}
+
+# Command patterns: simulate a pure command turn (no verbal answer). The
+# interpreter stores TOOL_CALL/TOOL_RETURN in the history, an EMPTY OPENHAB
+# message and returns an empty POST body -> OpenHabClient reads the executed
+# commands from the history. Checked BEFORE the answer RULES above.
+COMMAND_RULES = [
+    (r"(?i)\balles aus\b", [("DummyTV_Power", "OFF"), ("DummyReceiver_Power", "OFF")]),
+    (r"(?i)\bfernseher\b.*\b(aus|ausmachen|ausschalten)\b", [("DummyTV_Power", "OFF")]),
+    (r"(?i)\bfernseher\b", [("DummyTV_Power", "ON")]),
+]
+
+
+def match_commands(text):
+    for pattern, commands in COMMAND_RULES:
+        if re.search(pattern, text):
+            return commands
+    return None
+
+
 def generate_answer(text):
     for pattern, answer in RULES:
         if re.search(pattern, text):
@@ -51,8 +76,13 @@ def generate_answer(text):
 # --------------------------------------------------------------------------
 class OpenHabDummyHandler(BaseHTTPRequestHandler):
     # conversations: {conversation_id: [ {id, role, content, timestamp} ]}
+    # HTTP/1.1 = keep-alive like the real openHAB (Jetty). With the HTTP/1.0
+    # default OkHttp may reuse the connection the server just closed ->
+    # "unexpected end of stream" on the follow-up request.
+    protocol_version = "HTTP/1.1"
     conversations = {}
     next_msg_id = 1
+    next_call_id = 1
 
     def log_message(self, fmt, *args):
         print(f"[dummy] {self.address_string()} {fmt % args}")
@@ -99,6 +129,22 @@ class OpenHabDummyHandler(BaseHTTPRequestHandler):
             conv_id = (qs.get("conversation", ["default"])[0]).strip() or "default"
             text = body.strip()
             self._add_message(conv_id, "USER", text)
+            commands = match_commands(text)
+            if commands is not None:
+                # Pure command: record the tool calls in the history, then an
+                # empty OPENHAB message (no verbal answer) and an empty body.
+                for item_name, command in commands:
+                    call_content = json.dumps({
+                        "id": f"call_dummy_{OpenHabDummyHandler.next_call_id}",
+                        "tool": "items_control",
+                        "params": {"itemName": item_name, "command": command},
+                    }, ensure_ascii=False)
+                    OpenHabDummyHandler.next_call_id += 1
+                    self._add_message(conv_id, "TOOL_CALL", call_content)
+                    self._add_message(conv_id, "TOOL_RETURN", command)
+                self._add_message(conv_id, "OPENHAB", "")
+                self._send(200, "")
+                return
             answer = generate_answer(text)
             self._add_message(conv_id, "OPENHAB", answer)
             # Plain-text answer (as OpenHabClient expects it for OPENHAB5_CHAT)
@@ -130,6 +176,15 @@ class OpenHabDummyHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        item_match = re.fullmatch(r"/rest/items/([^/]+)", path)
+        if item_match:
+            item = ITEMS.get(item_match.group(1))
+            if item is None:
+                self._send_json(404, {"error": {"message": "Item not found"}})
+            else:
+                self._send_json(200, {"name": item_match.group(1), **item})
+            return
+
         match = re.fullmatch(r"/rest/voice/conversations/([^/]+)", path)
         if match:
             conv_id = match.group(1)
@@ -147,6 +202,7 @@ class OpenHabDummyHandler(BaseHTTPRequestHandler):
                             "  POST /rest/voice/interpreters?conversation=<id>\n"
                             "  GET  /rest/voice/conversations/<id>\n"
                             "  DELETE /rest/voice/conversations/<id>\n"
+                            "  GET  /rest/items/<name>\n"
                             "  POST /rest/habot/chat\n"
                             "  POST /rest/voice/interpret?text=...\n"
                             "  POST /rest/chat  (Custom-Modus)")

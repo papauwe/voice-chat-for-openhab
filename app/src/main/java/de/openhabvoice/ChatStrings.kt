@@ -14,6 +14,9 @@ interface ChatStrings {
     val newConversation: String
     val unknownError: String
     val commandSent: String
+
+    /** Hint with the executed commands, e.g. "✅ Command sent to openHAB:\n• Fernseher → ON". */
+    fun commandSentWithCommands(commands: String): String
 }
 
 object DefaultChatStrings : ChatStrings {
@@ -22,6 +25,7 @@ object DefaultChatStrings : ChatStrings {
     override val newConversation = "New conversation. What can openHAB do for you?"
     override val unknownError = "Unknown error"
     override val commandSent = "✅ Command sent to openHAB."
+    override fun commandSentWithCommands(commands: String) = "✅ Command sent to openHAB:\n$commands"
 }
 
 class ResourceChatStrings(private val context: Context) : ChatStrings {
@@ -29,4 +33,6 @@ class ResourceChatStrings(private val context: Context) : ChatStrings {
     override val newConversation get() = context.getString(R.string.chat_new_conversation)
     override val unknownError get() = context.getString(R.string.unknown_error)
     override val commandSent get() = context.getString(R.string.client_command_sent)
+    override fun commandSentWithCommands(commands: String) =
+        context.getString(R.string.chat_command_sent_with_commands, commands)
 }

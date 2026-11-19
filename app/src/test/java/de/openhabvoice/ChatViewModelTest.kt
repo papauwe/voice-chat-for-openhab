@@ -4,7 +4,9 @@ import android.app.Application
 import de.openhabvoice.data.AppSettings
 import de.openhabvoice.data.ChatMessage
 import de.openhabvoice.data.OpenHabApi
+import de.openhabvoice.data.OpenHabReply
 import de.openhabvoice.data.SettingsStore
+import de.openhabvoice.data.ToolCall
 import de.openhabvoice.voice.SpeechEngine
 import de.openhabvoice.voice.TtsEngine
 import kotlinx.coroutines.Dispatchers
@@ -81,7 +83,7 @@ class ChatViewModelTest {
 
     @Test
     fun `successful answer appends USER and ASSISTANT messages and sends TTS`() = runTest {
-        client.result = Result.success("Antwort")
+        client.result = Result.success(OpenHabReply("Antwort"))
         vm.sendText("Frage")
         advanceUntilIdle()
         assertEquals(ChatMessage.Role.USER, vm.messages.value[1].role)
@@ -94,7 +96,7 @@ class ChatViewModelTest {
 
     @Test
     fun `markdown in answer is stripped for TTS`() = runTest {
-        client.result = Result.success("## Titel\n**wichtig** ✅")
+        client.result = Result.success(OpenHabReply("## Titel\n**wichtig** ✅"))
         vm.sendText("Frage")
         advanceUntilIdle()
         assertEquals(listOf("Titel\nwichtig"), tts.spoken)
@@ -103,7 +105,7 @@ class ChatViewModelTest {
     @Test
     fun `TTS disabled - nothing spoken`() = runTest {
         store.save(store.settings.value.copy(ttsEnabled = false))
-        client.result = Result.success("Antwort")
+        client.result = Result.success(OpenHabReply("Antwort"))
         vm.sendText("Frage")
         advanceUntilIdle()
         assertTrue(tts.spoken.isEmpty())
@@ -149,9 +151,9 @@ class ChatViewModelTest {
     @Test
     fun `three empty replies in a row reset the conversation`() = runTest {
         val oldId = store.settings.value.conversationId
-        client.resultQueue.addLast(Result.success(""))
-        client.resultQueue.addLast(Result.success(""))
-        client.resultQueue.addLast(Result.success(""))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
         vm.sendText("Frage 1"); advanceUntilIdle()
         vm.sendText("Frage 2"); advanceUntilIdle()
         vm.sendText("Frage 3"); advanceUntilIdle()
@@ -165,9 +167,9 @@ class ChatViewModelTest {
     @Test
     fun `two empty replies followed by a real answer do not reset`() = runTest {
         val oldId = store.settings.value.conversationId
-        client.resultQueue.addLast(Result.success(""))
-        client.resultQueue.addLast(Result.success(""))
-        client.resultQueue.addLast(Result.success("Antwort"))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
+        client.resultQueue.addLast(Result.success(OpenHabReply("Antwort")))
         vm.sendText("Frage 1"); advanceUntilIdle()
         vm.sendText("Frage 2"); advanceUntilIdle()
         vm.sendText("Frage 3"); advanceUntilIdle()
@@ -178,9 +180,9 @@ class ChatViewModelTest {
 
     @Test
     fun `failure interrupts the empty-reply counter`() = runTest {
-        client.resultQueue.addLast(Result.success(""))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
         client.resultQueue.addLast(Result.failure(IOException("offline")))
-        client.resultQueue.addLast(Result.success(""))
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
         vm.sendText("Frage 1"); advanceUntilIdle()
         vm.sendText("Frage 2"); advanceUntilIdle()
         vm.sendText("Frage 3"); advanceUntilIdle()
@@ -189,15 +191,62 @@ class ChatViewModelTest {
 
     @Test
     fun `blank reply shows fallback text and counts towards reset`() = runTest {
-        client.result = Result.success("")
+        client.result = Result.success(OpenHabReply(""))
         vm.sendText("Frage")
         advanceUntilIdle()
         assertEquals(DefaultChatStrings.commandSent, lastMsg.text)
         assertFalse(client.deleted)
-        client.result = Result.success("Antwort")
+        client.result = Result.success(OpenHabReply("Antwort"))
         vm.sendText("Nochmal")
         advanceUntilIdle()
         assertFalse("interrupted series -> no reset", client.deleted)
+    }
+
+    // ---------- Tool calls (executed commands) ----------
+
+    @Test
+    fun `empty answer with tool calls shows the executed commands`() = runTest {
+        client.result = Result.success(
+            OpenHabReply(
+                answer = "",
+                toolCalls = listOf(
+                    ToolCall("items_control", "Fernseher_Power", "ON", "Fernseher"),
+                    ToolCall("items_control", "Receiver_Power", "OFF", "Verstärker"),
+                ),
+            )
+        )
+        vm.sendText("Mach alles aus")
+        advanceUntilIdle()
+        assertEquals(
+            "✅ Command sent to openHAB:\n- Fernseher → ON\n- Verstärker → OFF",
+            lastMsg.text,
+        )
+        // The command info is display-only: not read aloud, no auto reset.
+        assertTrue(tts.spoken.isEmpty())
+        assertFalse(client.deleted)
+    }
+
+    @Test
+    fun `empty answer without tool calls shows the plain fallback`() = runTest {
+        client.result = Result.success(OpenHabReply(""))
+        vm.sendText("Frage")
+        advanceUntilIdle()
+        assertEquals(DefaultChatStrings.commandSent, lastMsg.text)
+    }
+
+    @Test
+    fun `empty turns with tool calls still count towards the auto reset`() = runTest {
+        client.resultQueue.addLast(
+            Result.success(OpenHabReply("", listOf(ToolCall("items_control", "TV", "ON", "Fernseher"))))
+        )
+        client.resultQueue.addLast(
+            Result.success(OpenHabReply("", listOf(ToolCall("items_control", "TV", "OFF", "Fernseher"))))
+        )
+        client.resultQueue.addLast(Result.success(OpenHabReply("")))
+        vm.sendText("Frage 1"); advanceUntilIdle()
+        vm.sendText("Frage 2"); advanceUntilIdle()
+        vm.sendText("Frage 3"); advanceUntilIdle()
+        assertTrue("three empty turns with commands -> reset", client.deleted)
     }
 
     // ---------- saveSettings ----------
@@ -246,13 +295,13 @@ class ChatViewModelTest {
     }
 
     private class FakeClient : OpenHabApi {
-        var result: Result<String> = Result.success("Antwort")
+        var result: Result<OpenHabReply> = Result.success(OpenHabReply("Antwort"))
 
-        /** Wenn gefuellt, wird vor [result] abgearbeitet (fuer Serien von Antworten). */
-        val resultQueue = ArrayDeque<Result<String>>()
+        /** When filled, entries are consumed before [result] (for answer sequences). */
+        val resultQueue = ArrayDeque<Result<OpenHabReply>>()
         var lastText: String? = null
         var deleted = false
-        override suspend fun send(text: String): Result<String> {
+        override suspend fun send(text: String): Result<OpenHabReply> {
             lastText = text
             return if (resultQueue.isNotEmpty()) resultQueue.removeFirst() else result
         }
