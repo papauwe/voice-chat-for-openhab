@@ -151,6 +151,55 @@ class OpenHabClientTest {
     }
 
     @Test
+    fun `openhab5 chart img tag is stripped and exposed as absolute url`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse().setBody(
+                "Hier ist der Temperaturverlauf: <img src=\"/chart?items=Wohnzimmer_Temperatur&period=D\">"
+            )
+        }
+        val client = OpenHabClient({
+            AppSettings(serverUrl = base, chatMode = ChatMode.OPENHAB5_CHAT, conversationId = "abc")
+        })
+        val reply = client.send("Zeig den Temperaturverlauf").getOrThrow()
+        assertEquals("Hier ist der Temperaturverlauf:", reply.answer)
+        assertEquals(
+            "$base/chart?items=Wohnzimmer_Temperatur&period=D",
+            reply.chartUrl,
+        )
+    }
+
+    @Test
+    fun `openhab5 chart tag from conversation history is stripped`() = runTest {
+        server.dispatcher = conversationDispatcher(
+            firstGet = history(message(0, "USER", "Verlauf?")),
+            laterGet = history(
+                message(0, "USER", "Verlauf?"),
+                message(1, "OPENHAB", "Gestern war es mild. <img src='/chart?items=Temp&period=D' width='100%'>"),
+            ),
+        )
+        val client = OpenHabClient({
+            AppSettings(serverUrl = base, chatMode = ChatMode.OPENHAB5_CHAT, conversationId = "abc")
+        })
+        val reply = client.send("Verlauf?").getOrThrow()
+        assertEquals("Gestern war es mild.", reply.answer)
+        assertEquals("$base/chart?items=Temp&period=D", reply.chartUrl)
+    }
+
+    @Test
+    fun `openhab5 plain answer has no chart url`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setBody("Die Temperatur liegt bei 21 Grad.")
+        }
+        val client = OpenHabClient({
+            AppSettings(serverUrl = base, chatMode = ChatMode.OPENHAB5_CHAT, conversationId = "abc")
+        })
+        val reply = client.send("Wie ist die Temperatur?").getOrThrow()
+        assertEquals("Die Temperatur liegt bei 21 Grad.", reply.answer)
+        assertNull(reply.chartUrl)
+    }
+
+    @Test
     fun `openhab5 empty answer with TOOL_RETURN uses tool return`() = runTest {
         server.dispatcher = conversationDispatcher(
             firstGet = """{"messages":[{"id":1,"role":"TOOL_RETURN","content":"erledigt"}]}""",

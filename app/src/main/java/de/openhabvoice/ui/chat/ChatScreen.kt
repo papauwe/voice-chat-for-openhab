@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,15 +15,24 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -57,16 +67,28 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.openhabvoice.ChatViewModel
@@ -76,6 +98,17 @@ import androidx.compose.ui.unit.Dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+
+/** Shared client for chart image fetches (one instance for the whole app run). */
+private val chartHttp = OkHttpClient.Builder()
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(30, TimeUnit.SECONDS)
+    .build()
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -91,6 +124,19 @@ fun ChatScreen(
     val speechStatus by viewModel.speechStatus.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val ttsEnabled = settings.ttsEnabled
+    // Auth headers for chart image fetches (same credentials as the REST calls)
+    val authHeaders = remember(settings.apiToken, settings.username, settings.password) {
+        buildMap {
+            if (settings.apiToken.isNotBlank()) {
+                put("X-OpenHAB-Token", settings.apiToken)
+                put("Authorization", "Bearer ${settings.apiToken}")
+            }
+            if (settings.username.isNotBlank()) {
+                val credentials = okhttp3.Credentials.basic(settings.username, settings.password)
+                put("Authorization", credentials)
+            }
+        }
+    }
 
     val context = LocalContext.current
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -100,10 +146,31 @@ fun ChatScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, isSending) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
+
+    // Currently opened fullscreen chart URL (null = closed). rememberSaveable:
+    // survives configuration changes (rotation) - the viewer stays open.
+    var fullscreenChart by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Scroll so the BOTTOM of the last item is visible. Plain animateScrollToItem
+    // aligns the item's TOP with the viewport top - a tall last item (chart bubble)
+    // would have its bottom cut off behind the input bar.
+    suspend fun scrollLastItemToBottom() {
+        if (messages.isEmpty()) return
+        val info = listState.layoutInfo
+        val last = info.visibleItemsInfo.lastOrNull() ?: return
+        val overflow = (last.offset + last.size) - info.viewportEndOffset
+        if (overflow > 0) {
+            listState.animateScrollToItem(last.index, scrollOffset = overflow)
+        } else {
+            listState.animateScrollToItem(last.index)
         }
+    }
+
+    // Re-scroll when a message arrives and again after a chart image loaded
+    // (the bubble grows asynchronously by the image height).
+    var chartScrollTick by remember { mutableStateOf(0) }
+    LaunchedEffect(messages.size, isSending, chartScrollTick) {
+        scrollLastItemToBottom()
     }
 
     Scaffold(
@@ -170,17 +237,36 @@ fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(messages, key = { it.id }) { message ->
-                MessageBubble(message)
+                MessageBubble(
+                    message,
+                    authHeaders,
+                    onChartLoaded = { chartScrollTick++ },
+                    onChartClick = { fullscreenChart = it }
+                )
             }
             if (isSending) {
                 item(key = "typing") { TypingIndicator() }
             }
         }
     }
+
+    // Fullscreen chart viewer (tap on the bubble image)
+    fullscreenChart?.let { url ->
+        ChartFullscreen(
+            url = url,
+            headers = authHeaders,
+            onDismiss = { fullscreenChart = null }
+        )
+    }
 }
 
 @Composable
-private fun MessageBubble(message: ChatMessage) {
+private fun MessageBubble(
+    message: ChatMessage,
+    authHeaders: Map<String, String>,
+    onChartLoaded: () -> Unit = {},
+    onChartClick: (String) -> Unit = {}
+) {
     val timeFormat = remember(message.id) { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     when (message.role) {
@@ -209,7 +295,12 @@ private fun MessageBubble(message: ChatMessage) {
             content = MaterialTheme.colorScheme.onSurfaceVariant,
             alignEnd = false,
             markdown = true,
-            maxWidth = 340.dp
+            // Chart bubbles may use (nearly) the full screen width
+            maxWidth = if (message.chartUrl != null) 380.dp else 340.dp,
+            chartUrl = message.chartUrl,
+            authHeaders = authHeaders,
+            onChartLoaded = onChartLoaded,
+            onChartClick = onChartClick
         )
     }
 }
@@ -222,7 +313,11 @@ private fun Bubble(
     content: androidx.compose.ui.graphics.Color,
     alignEnd: Boolean,
     markdown: Boolean = false,
-    maxWidth: Dp = 300.dp
+    maxWidth: Dp = 300.dp,
+    chartUrl: String? = null,
+    authHeaders: Map<String, String> = emptyMap(),
+    onChartLoaded: () -> Unit = {},
+    onChartClick: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     Row(
@@ -262,11 +357,158 @@ private fun Bubble(
                 } else {
                     Text(text, color = content, style = MaterialTheme.typography.bodyLarge)
                 }
+                if (chartUrl != null) {
+                    Spacer(Modifier.height(8.dp))
+                    ChartImage(
+                        url = chartUrl,
+                        headers = authHeaders,
+                        onClick = { onChartClick(chartUrl) },
+                        onLoaded = onChartLoaded
+                    )
+                }
                 Text(
                     time,
                     style = MaterialTheme.typography.labelSmall,
                     color = content.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.End)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Renders a chart PNG (openHAB classic chart servlet) inside the chat bubble.
+ * Loads the image once per URL with the configured auth headers; shows a
+ * spinner while loading and a compact error note if the fetch fails.
+ * [onLoaded] fires after the bitmap arrived: the bubble just grew, so the
+ * caller must re-scroll to the bottom (the chart would otherwise stay cut
+ * off behind the input bar). [onClick] opens the fullscreen viewer.
+ */
+@Composable
+private fun ChartImage(
+    url: String,
+    headers: Map<String, String>,
+    onClick: () -> Unit = {},
+    onLoaded: () -> Unit = {}
+) {
+    var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(url) { mutableStateOf(false) }
+
+    LaunchedEffect(url) {
+        val loaded = ChartBitmaps.load(url, headers)
+        when {
+            loaded != null -> {
+                bitmap = loaded
+                onLoaded()
+            }
+            else -> failed = true
+        }
+    }
+
+    when {
+        bitmap != null -> Image(
+            bitmap = bitmap!!,
+            contentDescription = stringResource(R.string.cd_chart),
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(bitmap!!.width.toFloat() / bitmap!!.height)
+                .clickable(onClick = onClick)
+        )
+        failed -> Text(
+            stringResource(R.string.chart_failed),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+        else -> CircularProgressIndicator(
+            modifier = Modifier.size(20.dp),
+            strokeWidth = 2.dp
+        )
+    }
+}
+
+/**
+ * Loads and caches chart bitmaps (shared by the chat bubble and the fullscreen
+ * viewer). The classic chart servlet defaults to a small 480x240 PNG - a larger
+ * size (w/h params) is requested unless the URL already carries size parameters.
+ */
+private object ChartBitmaps {
+    private val cache = mutableMapOf<String, ImageBitmap>()
+
+    private fun fetchUrlOf(url: String) =
+        if (url.contains("w=")) url else url + "&w=1000&h=500"
+
+    suspend fun load(url: String, headers: Map<String, String>): ImageBitmap? =
+        withContext(Dispatchers.IO) {
+            val key = fetchUrlOf(url)
+            cache[key]?.let { return@withContext it }
+            val loaded = runCatching {
+                val builder = Request.Builder().url(key)
+                headers.forEach { (k, v) -> builder.header(k, v) }
+                chartHttp.newCall(builder.build()).execute().use { response ->
+                    if (!response.isSuccessful) return@runCatching null
+                    val bytes = response.body?.bytes() ?: return@runCatching null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+            }.getOrNull()
+            loaded?.also { cache[key] = it }
+        }
+}
+
+/**
+ * Fullscreen chart viewer: opens on tap on the bubble image, supports
+ * pinch-zoom (1x-6x) and panning while zoomed; a tap closes it.
+ */
+@Composable
+private fun ChartFullscreen(url: String, headers: Map<String, String>, onDismiss: () -> Unit) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        var bitmap by remember(url) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(url) { bitmap = ChartBitmaps.load(url, headers) }
+
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offset by remember { mutableStateOf(Offset.Zero) }
+        val transformable = rememberTransformableState { zoomChange, panChange, _ ->
+            scale = (scale * zoomChange).coerceIn(1f, 6f)
+            offset += panChange
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .transformable(transformable)
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { onDismiss() })
+                }
+        ) {
+            val bmp = bitmap
+            if (bmp == null) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+            } else {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = stringResource(R.string.cd_chart),
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                )
+                Text(
+                    stringResource(R.string.chart_fullscreen_hint),
+                    color = Color.White.copy(alpha = 0.7f),
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 24.dp)
                 )
             }
         }

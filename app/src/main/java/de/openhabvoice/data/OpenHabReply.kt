@@ -7,15 +7,48 @@ import org.json.JSONObject
  * Result of one send() round trip to openHAB.
  *
  * @param answer    verbal answer of the interpreter (blank if the model only
- *                  executed tools without producing a verbal answer).
+ *                  executed tools without producing a verbal answer). A chart
+ *                  <img> tag, if any, is already stripped - see [chartUrl].
  * @param toolCalls tool calls the interpreter executed for this turn (only
  *                  filled in openHAB 5 chat mode; used to display the executed
  *                  commands when there is no verbal answer).
+ * @param chartUrl  absolute URL of a chart image the model embedded via an
+ *                  <img src="/chart?..."> tag (openHAB classic chart servlet);
+ *                  null if the answer contains no chart. The tag is stripped
+ *                  from [answer] so it is neither rendered as raw text nor
+ *                  spoken by TTS.
  */
 data class OpenHabReply(
     val answer: String,
     val toolCalls: List<ToolCall> = emptyList(),
+    val chartUrl: String? = null,
 )
+
+/**
+ * Extracts the chart <img> tag the interpreter embeds for chart requests
+ * (system prompt convention: `<img src="/chart?items=...&period=...">`).
+ * openHAB's Main-UI chat renders the tag via v-html as an inline image; this
+ * app strips it from the text and renders it as an image bubble instead.
+ */
+object ChartTag {
+    /** Matches <img ... src="/chart?..." ...> (double or single quotes, extra attributes allowed). */
+    private val IMG = Regex(
+        """<img\s+[^>]*src\s*=\s*["'](/chart\?[^"']*)["'][^>]*/?>""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Removes the chart tag from [answer] and returns the cleaned text plus the
+     * relative chart URL (null if the answer contains no chart tag).
+     */
+    fun extract(answer: String): Pair<String, String?> {
+        val match = IMG.find(answer) ?: return answer to null
+        val cleaned = answer.replaceRange(match.range, "")
+            .replace(Regex("\\n{3,}"), "\n\n")
+            .trim()
+        return cleaned to match.groupValues[1]
+    }
+}
 
 /**
  * One tool call executed by the server-side LLM interpreter, parsed from a

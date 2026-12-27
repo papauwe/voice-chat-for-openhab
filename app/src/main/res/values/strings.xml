@@ -13,6 +13,9 @@
     <string name="placeholder_waiting">Waiting for openHAB …</string>
     <string name="placeholder_input">Message to openHAB …</string>
     <string name="msg_copied">Copied to clipboard</string>
+    <string name="cd_chart">Chart</string>
+    <string name="chart_failed">Chart could not be loaded</string>
+    <string name="chart_fullscreen_hint">Tap to close · pinch to zoom</string>
 
     <!-- Content descriptions -->
     <string name="cd_tts_on">Enable text-to-speech</string>

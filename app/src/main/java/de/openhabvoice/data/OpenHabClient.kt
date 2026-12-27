@@ -96,7 +96,10 @@ class OpenHabClient(
                         // Empty body = e.g. a pure command without a verbal answer.
                         // Only read messages AFTER lastKnownId from the history -> no duplicated old answers.
                         fetchNewAnswer(base, s, conversationId, lastKnownId)
-                    else -> OpenHabReply(extractAnswer(s.chatMode, body))
+                    else -> {
+                        val (text, chart) = ChartTag.extract(extractAnswer(s.chatMode, body))
+                        OpenHabReply(text, chartUrl = chart?.let { base + it })
+                    }
                 }
             }
         }
@@ -164,13 +167,17 @@ class OpenHabClient(
                 role == "TOOL_CALL" -> ToolCall.fromContent(content)?.let { toolCalls += it }
             }
         }
-        val answer = when {
+        val rawAnswer = when {
             lastOpenhab != null -> lastOpenhab
             lastToolReturn.isNotBlank() -> lastToolReturn
             // Preserve the old behavior for turns without any tool call.
             toolCalls.isEmpty() -> texts.commandSent
             else -> ""
         }
+        // A chart <img> tag (system prompt convention) must not end up in the
+        // displayed/spoken text - split it off and expose it as [OpenHabReply.chartUrl].
+        val (stripped, chartPath) = ChartTag.extract(rawAnswer)
+        val answer = stripped
         // Resolve the item labels only when the answer is blank - that is the
         // case where the caller displays the executed commands.
         val resolved = if (answer.isBlank() && toolCalls.isNotEmpty()) {
@@ -178,7 +185,7 @@ class OpenHabClient(
         } else {
             toolCalls
         }
-        return OpenHabReply(answer, resolved)
+        return OpenHabReply(answer, resolved, chartUrl = chartPath?.let { base + it })
     }
 
     /**

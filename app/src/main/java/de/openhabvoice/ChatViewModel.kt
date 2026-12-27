@@ -88,6 +88,9 @@ class ChatViewModel(
         if (settings.value.conversationId.isBlank()) {
             settingsStore.save(settings.value.copy(conversationId = UUID.randomUUID().toString()))
         }
+        // Warm up the speech engine (Vosk model preload) so the first mic tap
+        // starts instantly - only the engine actually in use is prepared.
+        viewModelScope.launch { speechImpl.prepare() }
     }
 
     fun onMicClick() {
@@ -135,10 +138,13 @@ class ChatViewModel(
                                 // Markdown list: the chat renders GFM bullets properly
                                 reply.toolCalls.joinToString("\n") { "- ${it.describe()}" }
                             )
-                        }
+                        },
+                        reply.chartUrl
                     )
                     val s = settings.value
                     if (s.ttsEnabled && answer.isNotBlank()) {
+                        // The answer text never contains the chart tag (stripped in
+                        // the client) -> TTS speaks only the verbal part.
                         ttsImpl.speak(stripMarkdown(answer), s.sttLanguage)
                     }
                 },
@@ -164,8 +170,8 @@ class ChatViewModel(
         )
     }
 
-    private fun appendMessage(role: ChatMessage.Role, text: String) {
-        _messages.value = _messages.value + ChatMessage(nextId++, role, text)
+    private fun appendMessage(role: ChatMessage.Role, text: String, chartUrl: String? = null) {
+        _messages.value = _messages.value + ChatMessage(nextId++, role, text, chartUrl = chartUrl)
     }
 
     override fun onCleared() {
