@@ -29,6 +29,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Widget extra: consume exactly ONCE. On configuration changes (rotation)
+        // the SAME intent instance is re-delivered to the recreated activity -
+        // without removing the extra, every rotation would restart the speech
+        // recognition (unexpected microphone activation).
+        val autoStartListening = intent.getBooleanExtra(EXTRA_AUTO_START_LISTENING, false)
+        intent.removeExtra(EXTRA_AUTO_START_LISTENING)
         setContent {
             // Live theme: the accent from the settings flow applies immediately
             // after saving (no app restart needed).
@@ -37,7 +43,7 @@ class MainActivity : ComponentActivity() {
                 var showSettings by remember { mutableStateOf(false) }
 
                 // Widget invocation: start listening immediately on open
-                if (intent.getBooleanExtra(EXTRA_AUTO_START_LISTENING, false)) {
+                if (autoStartListening) {
                     AutoStartListeningEffect(viewModel)
                 }
 
