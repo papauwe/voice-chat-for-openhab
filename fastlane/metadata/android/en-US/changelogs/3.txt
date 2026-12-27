@@ -1,0 +1,4 @@
+- Charts in chat answers: chart images sent by the LLM are rendered as image bubbles - tap to open a full-screen viewer with pinch zoom
+- Show the executed commands (item label and value) when the interpreter runs tools without a verbal answer
+- Much faster offline speech recognition on FireOS: the Vosk model now loads in the background, stays warm and the microphone is captured while it loads - no UI freeze, no lost first words
+- Fixed: rotating the device no longer unexpectedly starts speech recognition after opening the app from the home-screen widget
