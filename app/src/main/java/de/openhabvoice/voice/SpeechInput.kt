@@ -32,6 +32,13 @@ interface SpeechEngine {
     fun start(language: String, onResult: (String) -> Unit)
     fun stop()
     fun release()
+
+    /**
+     * Optional warm-up before the first start() (e.g. preloading an offline
+     * model in the background so the first mic tap starts instantly).
+     * Default: no-op.
+     */
+    fun prepare() {}
 }
 
 /**

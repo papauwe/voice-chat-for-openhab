@@ -67,6 +67,11 @@ class SpeechRouter(
 
     override fun stop() = engineFor(_active.value).stop()
 
+    /** Warm up the engine that is actually going to be used (Vosk model preload). */
+    override fun prepare() {
+        engineFor(pickEngine(preference(), systemAvailable())).prepare()
+    }
+
     override fun release() {
         systemEngine.release()
         offlineEngine.release()

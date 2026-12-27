@@ -13,7 +13,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
+import java.io.File
 import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Offline speech recognition with Vosk (press-to-talk, on-device).
@@ -21,6 +26,14 @@ import java.io.IOException
  * Works on devices without a speech service (e.g. Amazon FireOS tablets).
  * The first use downloads the small Vosk model for the configured language
  * automatically (~40-50 MB, once); afterwards recognition runs fully offline.
+ *
+ * Performance notes (why this looks more complicated than it needs to be):
+ *  - Model() blocks for several seconds on slower hardware (FireOS: ~4 s).
+ *    It is therefore loaded on a BACKGROUND thread, never on the caller
+ *    (main) thread, and kept warm across sessions ([warmModel]).
+ *  - While the model loads, a capture thread keeps draining the microphone
+ *    into a buffer - nothing the user says right after tapping the mic is
+ *    lost, even on a cold start.
  *
  * Flow (same semantics as SpeechInput):
  *  - start() begins recognition (with automatic model download if needed)
@@ -52,6 +65,19 @@ class VoskSpeechInput(
 
     @Volatile
     private var stopRequested = false
+
+    /** Session token: threads abort as soon as it no longer matches. */
+    private val currentSession = AtomicReference<String?>(null)
+
+    /** Language of the last start() - used by [prepare]. */
+    @Volatile
+    private var lastLanguage: String? = null
+
+    /** Warm model cache: keyed by model directory. NOT closed per session -
+     *  reloading the Kaldi model costs several seconds on slower devices. */
+    @Volatile
+    private var warmModel: Pair<String, Model>? = null
+
     private var released = false
 
     @SuppressLint("MissingPermission") // RECORD_AUDIO is requested by the UI before start()
@@ -61,6 +87,7 @@ class VoskSpeechInput(
         _partial.value = ""
         _status.value = null
         this.onResult = onResult
+        lastLanguage = language
 
         if (released) {
             _error.value = appContext.getString(R.string.speech_error_client)
@@ -72,6 +99,8 @@ class VoskSpeechInput(
             _error.value = appContext.getString(R.string.vosk_no_model_for_language, language)
             return
         }
+
+        val token = newSession()
 
         if (modelStore.installedDir(modelName) == null) {
             // First use: download the model in the background, then start recognition.
@@ -85,7 +114,7 @@ class VoskSpeechInput(
                         }
                     }
                     _status.value = null
-                    runRecognition(modelName)
+                    runRecognition(modelName, token)
                 } catch (e: IOException) {
                     Log.w(TAG, "Model download failed", e)
                     _status.value = null
@@ -95,53 +124,81 @@ class VoskSpeechInput(
             return
         }
 
-        runRecognition(modelName)
+        runRecognition(modelName, token)
     }
 
-    /**
-     * Loads the model and starts the audio loop on a background thread
-     * (model loading and AudioRecord reads must not run on the main thread).
-     */
-    private fun runRecognition(modelName: String) {
-        val modelDir = modelStore.installedDir(modelName) ?: run {
-            _error.value = appContext.getString(R.string.vosk_download_failed, "")
-            return
-        }
-        var model: Model? = null
-        var recognizer: Recognizer? = null
-        try {
-            model = Model(modelDir.absolutePath)
-            recognizer = Recognizer(model, SAMPLE_RATE.toFloat())
-        } catch (e: Exception) {
-            Log.w(TAG, "Vosk init failed", e)
-            recognizer?.closeQuietly()
-            model?.close()
-            _error.value = appContext.getString(R.string.speech_error_client)
-            return
-        }
-
-        val audio = createAudioRecord()
-        if (audio == null) {
-            recognizer.closeQuietly()
-            model.close()
-            _error.value = appContext.getString(R.string.speech_error_audio)
-            return
-        }
-
-        _isListening.value = true
+    /** Fresh session token; invalidates all threads of the previous session. */
+    private fun newSession(): String {
         stopRequested = false
+        val token = UUID.randomUUID().toString()
+        currentSession.set(token)
+        return token
+    }
+
+    private fun isCurrent(token: String) = currentSession.get() == token
+
+    /**
+     * Loads the model and starts the audio loop on a background thread.
+     * The microphone is captured from the first millisecond: while the model
+     * loads (several seconds on slower devices), a capture thread buffers the
+     * audio and it is fed to the recognizer afterwards - no lost words.
+     */
+    private fun runRecognition(modelName: String, token: String) {
+        val modelDir: File = modelStore.installedDir(modelName) ?: run {
+            if (isCurrent(token)) {
+                _error.value = appContext.getString(R.string.vosk_download_failed, "")
+            }
+            return
+        }
         val thread = Thread({
+            var recognizer: Recognizer? = null
+            val pending = ConcurrentLinkedQueue<ShortArray>()
+            val modelReady = AtomicBoolean(false)
+            val rec = createAudioRecord() ?: run {
+                if (isCurrent(token)) {
+                    _error.value = appContext.getString(R.string.speech_error_audio)
+                }
+                return@Thread
+            }
+            val capture = Thread({
+                val buf = ShortArray(BUFFER_SIZE)
+                while (isCurrent(token) && !modelReady.get()) {
+                    val n = rec.read(buf, 0, BUFFER_SIZE)
+                    if (n > 0) {
+                        pending.add(buf.copyOf(n))
+                        // Cap the buffer (~30 s audio); on overflow drop the oldest.
+                        while (pending.size > MAX_PENDING_CHUNKS) pending.poll()
+                    }
+                }
+            }, "vosk-capture")
             try {
-                audio.startRecording()
-                // Vosk's acceptWaveForm takes short[]/float[] PCM data, so read
-                // 16-bit PCM directly into a ShortArray.
-                val buffer = ShortArray(BUFFER_SIZE)
+                rec.startRecording()
+                _isListening.value = true
+                capture.start()
+                // Background model load (warm-cached - see [warmModel]).
+                val model = obtainModel(modelDir)
+                recognizer = Recognizer(model, SAMPLE_RATE.toFloat())
+                modelReady.set(true)
+                capture.join()
+                // Feed the audio captured during the model load.
                 var lastFinal = ""
-                while (!stopRequested) {
-                    val read = audio.read(buffer, 0, BUFFER_SIZE)
-                    if (read <= 0) continue
-                    if (recognizer.acceptWaveForm(buffer, read)) {
-                        // A chunk was recognized as final - keep the last non-empty one.
+                var chunk = pending.poll()
+                while (chunk != null) {
+                    if (recognizer.acceptWaveForm(chunk, chunk.size)) {
+                        val text = resultText(recognizer.result)
+                        if (text.isNotBlank()) lastFinal = text
+                    } else {
+                        val partial = resultText(recognizer.partialResult)
+                        if (partial.isNotBlank()) _partial.value = partial
+                    }
+                    chunk = pending.poll()
+                }
+                // Live loop: press-to-talk until stop() or a new session.
+                val buffer = ShortArray(BUFFER_SIZE)
+                while (isCurrent(token) && !stopRequested) {
+                    val n = rec.read(buffer, 0, BUFFER_SIZE)
+                    if (n <= 0) continue
+                    if (recognizer.acceptWaveForm(buffer, n)) {
                         val text = resultText(recognizer.result)
                         if (text.isNotBlank()) lastFinal = text
                     } else {
@@ -151,30 +208,65 @@ class VoskSpeechInput(
                 }
                 // Press-to-talk: flush the remaining audio and deliver the final result.
                 val finalText = resultText(recognizer.finalResult).ifBlank { lastFinal }
-                _isListening.value = false
                 _partial.value = ""
                 if (finalText.isNotBlank()) onResult?.invoke(finalText)
-                else _error.value = appContext.getString(R.string.speech_no_match)
+                else if (isCurrent(token)) {
+                    _error.value = appContext.getString(R.string.speech_no_match)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Vosk recognition failed", e)
-                _isListening.value = false
-                _error.value = appContext.getString(R.string.speech_error_client)
+                if (isCurrent(token)) {
+                    _error.value = appContext.getString(R.string.speech_error_client)
+                }
             } finally {
+                modelReady.set(true) // capture thread must always terminate
                 try {
-                    if (audio.state == AudioRecord.STATE_INITIALIZED) audio.stop()
+                    capture.join(500)
+                } catch (_: InterruptedException) {
+                }
+                try {
+                    rec.let { if (it.state == AudioRecord.STATE_INITIALIZED) it.stop() }
                 } catch (_: IllegalStateException) {
                 }
-                audio.release()
-                recognizer.closeQuietly()
-                model.close()
+                rec.release()
+                recognizer?.closeQuietly()
+                // warmModel is intentionally NOT closed - kept across sessions.
+                if (isCurrent(token)) _isListening.value = false
             }
         }, "vosk-recognition")
         recognitionThread = thread
         thread.start()
     }
 
+    /** Returns the warm model for [dir], loading it once if needed. */
+    private fun obtainModel(dir: File): Model = synchronized(this) {
+        warmModel?.takeIf { it.first == dir.absolutePath }?.second?.let { return it }
+        val model = Model(dir.absolutePath)
+        warmModel?.second?.close() // language switched: release the old model
+        warmModel = dir.absolutePath to model
+        model
+    }
+
+    /**
+     * Preloads the model for the last used language (default de-DE) in the
+     * background - only if it is already installed (no download on app start).
+     * Called once at app start so the first mic tap starts instantly.
+     */
+    override fun prepare() {
+        val language = lastLanguage ?: "de-DE"
+        val modelName = VoskModels.smallModelFor(language) ?: return
+        val dir = modelStore.installedDir(modelName) ?: return
+        if (warmModel?.first == dir.absolutePath) return
+        Thread({
+            runCatching { obtainModel(dir) }
+                .onFailure { Log.w(TAG, "Vosk preload failed", it) }
+        }, "vosk-preload").start()
+    }
+
     override fun stop() {
         stopRequested = true
+        currentSession.set(null)
+        _isListening.value = false
         // Do not join here: stop() may be called from the main thread while the
         // recognition thread is flushing the final result.
         recognitionThread = null
@@ -218,6 +310,9 @@ class VoskSpeechInput(
     private companion object {
         const val SAMPLE_RATE = 16000
         const val BUFFER_SIZE = 4096
+
+        /** Capture buffer cap: ~30 s of audio (256 ms per chunk). */
+        const val MAX_PENDING_CHUNKS = 120
         const val TAG = "VoskSpeechInput"
     }
 }
