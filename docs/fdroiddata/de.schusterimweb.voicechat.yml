@@ -1,0 +1,51 @@
+# F-Droid build metadata for "Voice Chat for openHAB".
+# Target path in the fdroiddata repo: metadata/de.schusterimweb.voicechat.yml
+# See docs/FDROID_SUBMISSION.md for the submission workflow.
+#
+# Store text (summary, description) and screenshots are maintained upstream in
+# fastlane/metadata/android/en-US/ - single source of truth for the F-Droid
+# listing. Uncomment the fields below only if you want to override them in
+# fdroiddata instead of using the fastlane files.
+# Summary: Voice & chat client for openHAB 5 - talk to your smart home
+# Description: |
+#   Voice Chat for openHAB is an unofficial, open-source voice and chat client
+#   for openHAB 5.
+
+Categories:
+  - Connectivity
+  - Internet
+License: EPL-2.0
+AuthorName: Uwe Schuster
+AuthorEmail: papa_uwe@gmx.de
+WebSite: https://github.com/papauwe/voice-chat-for-openhab
+SourceCode: https://github.com/papauwe/voice-chat-for-openhab
+IssueTracker: https://github.com/papauwe/voice-chat-for-openhab/issues
+Changelog: https://github.com/papauwe/voice-chat-for-openhab/releases
+
+AutoName: Voice Chat for openHAB
+
+RepoType: git
+Repo: https://github.com/papauwe/voice-chat-for-openhab.git
+
+Builds:
+  - versionName: 0.1.3
+    versionCode: 4
+    commit: v0.1.3
+    gradle:
+      - yes
+
+# No AntiFeatures: the app is a client for the self-hosted FLOSS server openHAB
+# and is LLM-agnostic - it does not depend on any proprietary network service.
+# See MaintainerNotes below.
+MaintainerNotes: |
+  Client for the self-hosted FLOSS home-automation server openHAB. The app is
+  LLM-agnostic: it talks only to the user-configured openHAB server and does
+  not depend on any specific or proprietary network service. Any language model
+  (e.g. a ChatGPT binding) is configured entirely server-side; HABot works
+  without any LLM. Offline speech recognition uses Apache-2.0 Vosk models that
+  are downloaded at runtime (alphacephei.com).
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 0.1.3
+CurrentVersionCode: 4

@@ -12,6 +12,8 @@ Third-party dependencies (all under the Apache License 2.0 unless noted):
 - OkHttp (Square, Apache-2.0)
 - kotlinx-coroutines (JetBrains, Apache-2.0)
 - multiplatform-markdown-renderer (Mike Penz, Apache-2.0)
+- Vosk / vosk-android (Alpha Cephei, Apache-2.0) - offline speech recognition
+- JNA (Java Native Access, LGPL-2.1 or later / Apache-2.0) - native binding used by Vosk
 
 "openHAB" is a trademark of the openHAB Foundation e.V.
 This is an unofficial community project, not affiliated with the openHAB Foundation.

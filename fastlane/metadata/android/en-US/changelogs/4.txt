@@ -1,0 +1,1 @@
+- New application ID based on the developer's own domain (de.schusterimweb.voicechat). Because the ID changed, this installs as a separate app; settings from version 0.1.2 are not carried over.

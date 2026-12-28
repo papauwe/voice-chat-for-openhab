@@ -14,12 +14,14 @@ Features:
 - openHAB API token or Basic Auth
 - 1x1 home-screen widget: tap to start speech recognition immediately
 - English and German user interface
-- Small APK (~1.7 MB), no trackers, no analytics; only microphone and network permissions
+- No trackers, no analytics; only microphone and network permissions
 
 Requirements:
-- openHAB 5.x server with HABot and/or an LLM-based human language interpreter (e.g. the ChatGPT binding)
+- openHAB 5.x server providing one of the supported chat modes (openHAB 5 assistant, HABot, voice interpreter or a custom endpoint)
 - Android 8.0 or newer
-- Speech recognition uses the Android SpeechRecognizer service (provided by Google on most devices, requires internet)
+- Speech recognition uses the Android SpeechRecognizer service (provided by Google on most devices, requires internet); on devices without a speech service an offline engine (Vosk, on-device) is used
+
+The app talks only to your own openHAB server and is LLM-agnostic: it does not depend on any specific or proprietary language model. The openHAB 5 assistant, HABot and any language model (for example a ChatGPT binding, or a local/self-hosted model) are configured and run entirely on the server, so the app works fully self-hosted.
 
 Voice Chat for openHAB is an independent community project, not affiliated with or endorsed by the openHAB Foundation. openHAB is a trademark of the openHAB Foundation e.V.
 
